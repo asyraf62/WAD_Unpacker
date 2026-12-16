@@ -27,12 +27,11 @@ FMT_UBC2_ABGR = 0x86000000  # DXT3
 FMT_UBC3_ABGR = 0x87000000  # DXT5
 FMT_P8_ABGR = 0x95000000    # 8-bit paletted
 
-
 def next_pow2(n: int) -> int:
     return 1 if n <= 1 else 1 << (n - 1).bit_length()
 
-
 def morton_2d(x: int, y: int) -> int:
+    """Interleaves bits mengikuti konvensi PowerVR SGX PS Vita (Y di bit genap, X di bit ganjil)."""
     x = (x | (x << 8)) & 0x00FF00FF
     x = (x | (x << 4)) & 0x0F0F0F0F
     x = (x | (x << 2)) & 0x33333333
@@ -42,8 +41,8 @@ def morton_2d(x: int, y: int) -> int:
     y = (y | (y << 4)) & 0x0F0F0F0F
     y = (y | (y << 2)) & 0x33333333
     y = (y | (y << 1)) & 0x55555555
-    return x | (y << 1)
 
+    return y | (x << 1)
 
 def unswizzle_vita(data: bytes, width: int, height: int, bpp_bytes: int) -> bytes:
     w_pad = next_pow2(width)
@@ -71,15 +70,14 @@ def unswizzle_vita(data: bytes, width: int, height: int, bpp_bytes: int) -> byte
 
     return bytes(out)
 
-
 def _decode_rgb565(c: int) -> tuple[int, int, int]:
     r = ((c >> 11) & 0x1F) * 255 // 31
     g = ((c >> 5) & 0x3F) * 255 // 63
     b = (c & 0x1F) * 255 // 31
     return r, g, b
 
-
 def decode_bcn_blocks(linear_blocks: bytes, block_w: int, block_h: int, fmt: int) -> Image.Image:
+    """Dekoder blok DXT1/DXT3/DXT5 dengan pemetaan Morton Z-order intra-blok 4x4."""
     width = block_w * 4
     height = block_h * 4
     rgba = bytearray(width * height * 4)
@@ -91,6 +89,7 @@ def decode_bcn_blocks(linear_blocks: bytes, block_w: int, block_h: int, fmt: int
             if b_idx + block_size > len(linear_blocks):
                 continue
 
+            # 1. Hitung 16 nilai alpha per blok
             alphas = [255] * 16
             if fmt == FMT_UBC2_ABGR:
                 alpha_bits = struct.unpack_from("<Q", linear_blocks, b_idx)[0]
@@ -119,6 +118,7 @@ def decode_bcn_blocks(linear_blocks: bytes, block_w: int, block_h: int, fmt: int
             else:
                 color_off = b_idx
 
+            # 2. Hitung 4 warna palet RGB565 per blok
             c0, c1, code_bits = struct.unpack_from("<HHI", linear_blocks, color_off)
             r0, g0, b0 = _decode_rgb565(c0)
             r1, g1, b1 = _decode_rgb565(c1)
@@ -140,15 +140,16 @@ def decode_bcn_blocks(linear_blocks: bytes, block_w: int, block_h: int, fmt: int
 
             for py in range(4):
                 for px in range(4):
-                    p_idx = py * 4 + px
-                    c_idx = (code_bits >> (p_idx * 2)) & 0x3
-                    r, g, b, a = colors[c_idx]
-                    if fmt != FMT_UBC1_ABGR:
-                        a = alphas[p_idx]
-                    dst = ((by * 4 + py) * width + (bx * 4 + px)) * 4
-                    rgba[dst : dst + 4] = bytes((r, g, b, a))
+                   p_idx = py * 4 + px
+                   c_idx = (code_bits >> (p_idx * 2)) & 0x3
+                   r, g, b, a = colors[c_idx]
+                   if fmt != FMT_UBC1_ABGR:
+                       a = alphas[p_idx]
+                   dst = ((by * 4 + py) * width + (bx * 4 + px)) * 4
+                   rgba[dst : dst + 4] = bytes((r, g, b, a))
 
     return Image.frombytes("RGBA", (width, height), bytes(rgba))
+
 
 
 def decode_texture(
@@ -156,7 +157,15 @@ def decode_texture(
 ) -> Image.Image:
     base_fmt = tex_format & 0xFF000000
     swizzle_mode = tex_type & 0xF0000000
-    is_swizzled = swizzle_mode in (GXT_TYPE_SWIZZLED, GXT_TYPE_CUBE)
+    if swizzle_mode in (0x60000000, 0x40000000, 0x20000000):
+        is_swizzled = True
+    elif base_fmt in (FMT_UBC1_ABGR, FMT_UBC2_ABGR, FMT_UBC3_ABGR, FMT_U8U8U8U8_ARGB):
+        # Paksa unswizzle jika tex_type bukan linear murni (misal 0x00000001 / 0x00000002 / dll.)
+        # Ubah menjadi `is_swizzled = True` jika SEMUA tekstur di WAD Anda terbukti swizzled
+        is_swizzled = True
+    else:
+        is_swizzled = False
+
 
     if base_fmt in (FMT_UBC1_ABGR, FMT_UBC2_ABGR, FMT_UBC3_ABGR):
         block_w = max(1, (width + 3) // 4)
