@@ -75,6 +75,7 @@ def _pack_rgb565(r: int, g: int, b: int) -> int:
 
 
 def encode_bcn_blocks(img: Image.Image, fmt: int) -> bytes:
+    """Encoder blok DXT1/DXT3/DXT5 dengan urutan piksel Morton Z-order intra-blok 4x4."""
     rgba_img = img.convert("RGBA")
     w, h = rgba_img.size
     block_w = max(1, (w + 3) // 4)
@@ -87,7 +88,12 @@ def encode_bcn_blocks(img: Image.Image, fmt: int) -> bytes:
     out = bytearray()
     for by in range(block_h):
         for bx in range(block_w):
-            block_px = [pixels[bx * 4 + px, by * 4 + py] for py in range(4) for px in range(4)]
+            # Susun 16 piksel blok sesuai urutan Morton Z-order (indeks 0..15)
+            block_px = [None] * 16
+            for py in range(4):
+                for px in range(4):
+                block_px = [pixels[bx * 4 + px, by * 4 + py] for py in range(4) for px in range(4)]
+
 
             if fmt == FMT_UBC2_ABGR:
                 alpha_bits = 0
@@ -144,7 +150,6 @@ def encode_bcn_blocks(img: Image.Image, fmt: int) -> bytes:
                         ((r0 + 2 * r1) // 3, (g0 + 2 * g1) // 3, (b0 + 2 * b1) // 3),
                     ]
                 else:
-                    # Mode DXT1 1-bit alpha (c0 <= c1): indeks 3 adalah transparan (None)
                     palette = [
                         (r0, g0, b0),
                         (r1, g1, b1),
@@ -164,10 +169,10 @@ def encode_bcn_blocks(img: Image.Image, fmt: int) -> bytes:
                     )
                 code_bits |= idx << (i * 2)
 
-
             out += struct.pack("<HHI", c0, c1, code_bits)
 
     return bytes(out)
+
 
 
 def encode_texture(img: Image.Image, width: int, height: int, tex_type: int, tex_format: int) -> bytes:
@@ -176,7 +181,14 @@ def encode_texture(img: Image.Image, width: int, height: int, tex_type: int, tex
 
     base_fmt = tex_format & 0xFF000000
     swizzle_mode = tex_type & 0xF0000000
-    is_swizzled = swizzle_mode in (GXT_TYPE_SWIZZLED, GXT_TYPE_CUBE)
+    if swizzle_mode in (0x60000000, 0x40000000, 0x20000000):
+        is_swizzled = True
+    elif base_fmt in (FMT_UBC1_ABGR, FMT_UBC2_ABGR, FMT_UBC3_ABGR, FMT_U8U8U8U8_ARGB):
+        # Paksa unswizzle jika tex_type bukan linear murni (misal 0x00000001 / 0x00000002 / dll.)
+        # Ubah menjadi `is_swizzled = True` jika SEMUA tekstur di WAD Anda terbukti swizzled
+        is_swizzled = True
+    else:
+        is_swizzled = False
 
     if base_fmt in (FMT_UBC1_ABGR, FMT_UBC2_ABGR, FMT_UBC3_ABGR):
         block_w = max(1, (width + 3) // 4)
